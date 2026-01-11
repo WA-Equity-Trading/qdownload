@@ -3,15 +3,16 @@ package main
 
 import (
 	"fmt"
-	"github.com/apex/log"
-	clilog "github.com/apex/log/handlers/cli"
-	"github.com/apex/log/handlers/text"
-	"gopkg.in/urfave/cli.v1"
 	"io/ioutil"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/apex/log"
+	clilog "github.com/apex/log/handlers/cli"
+	"github.com/apex/log/handlers/text"
+	"gopkg.in/urfave/cli.v1"
 )
 
 type Config struct {
@@ -29,6 +30,9 @@ type Config struct {
 	gzip            bool
 	endTimestamp    bool
 	useLabels       bool
+	gcsBucket       string
+	bqProjectID     string
+	bqDatasetID     string
 }
 
 var (
@@ -49,6 +53,9 @@ var (
 		gzip:            false,
 		endTimestamp:    false,
 		useLabels:       false,
+		gcsBucket:       "",
+		bqProjectID:     "",
+		bqDatasetID:     "",
 	}
 )
 
@@ -123,6 +130,24 @@ func main() {
 			Name:        "end-timestamp, m",
 			Usage:       "use end of bar timestamps instead of start",
 			Destination: &config.endTimestamp,
+		},
+		cli.StringFlag{
+			Name:        "gcs-bucket, b",
+			Value:       "",
+			Usage:       "GCS bucket name for uploading CSV files",
+			Destination: &config.gcsBucket,
+		},
+		cli.StringFlag{
+			Name:        "bq-project, q",
+			Value:       "",
+			Usage:       "BigQuery project ID",
+			Destination: &config.bqProjectID,
+		},
+		cli.StringFlag{
+			Name:        "bq-dataset, a",
+			Value:       "",
+			Usage:       "BigQuery dataset ID",
+			Destination: &config.bqDatasetID,
 		},
 	}
 

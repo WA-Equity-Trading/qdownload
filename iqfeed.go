@@ -1,7 +1,6 @@
 package main
 
 import (
-	"4d63.com/tz"
 	"bufio"
 	"compress/gzip"
 	"encoding/csv"
@@ -13,6 +12,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"4d63.com/tz"
 
 	"github.com/apex/log"
 )
@@ -96,7 +97,7 @@ func download(symbol string, createRequest requestFactory, rowMapper rowMapper, 
 
 	// Connect to IQFeed Historical socket
 	started := millisecondsTimestamp()
-	conn, err := net.Dial("tcp", "127.0.0.1:9100")
+	conn, err := net.Dial("tcp", "localhost:9200")
 
 	if err != nil {
 		ctx.WithError(err).Error("Could not connect to IQFeed at port 9100")
@@ -226,6 +227,14 @@ func download(symbol string, createRequest requestFactory, rowMapper rowMapper, 
 		"symbol":   strings.ToUpper(symbol),
 		"duration": fmt.Sprintf("%dms", duration),
 		"rows":     rowCount}).Info("Completed")
+
+	// Upload to GCS and BigQuery if configured
+	if config.gcsBucket != "" {
+		dataType := GetDataType(config)
+		if err := ProcessAndUpload(path, symbol, dataType, config); err != nil {
+			ctx.WithError(err).Error("Failed to upload to GCS/BigQuery")
+		}
+	}
 }
 
 func getFilename(symbol string, config *Config) string {
