@@ -46,6 +46,71 @@ func UploadToGCS(ctx context.Context, csvPath, bucketName, objectPath string) er
 	return nil
 }
 
+// UploadFileToGCS uploads a file to GCS with the original filename in a specified folder
+// Retries up to 3 times on transient errors
+func UploadFileToGCS(csvPath, filename, fileID, bucketName string) error {
+	const maxRetries = 3
+	var lastErr error
+
+	for attempt := 1; attempt <= maxRetries; attempt++ {
+		err := uploadFileToGCSAttempt(csvPath, filename, fileID, bucketName)
+		if err == nil {
+			return nil
+		}
+
+		lastErr = err
+		if attempt < maxRetries {
+			backoff := time.Duration(attempt*2) * time.Second
+			log.WithFields(log.Fields{
+				"file":    filename,
+				"attempt": attempt,
+				"backoff": backoff,
+			}).Warn("Upload failed, retrying...")
+			time.Sleep(backoff)
+		}
+	}
+
+	return fmt.Errorf("failed after %d attempts: %w", maxRetries, lastErr)
+}
+
+func uploadFileToGCSAttempt(csvPath, filename, fileID, bucketName string) error {
+	ctx := context.Background()
+	client, err := storage.NewClient(ctx)
+	if err != nil {
+		return fmt.Errorf("storage.NewClient: %w", err)
+	}
+	defer client.Close()
+
+	// Open the CSV file
+	file, err := os.Open(csvPath)
+	if err != nil {
+		return fmt.Errorf("os.Open: %w", err)
+	}
+	defer file.Close()
+
+	// Create object path: fileID/filename (keeping original filename)
+	objectPath := fmt.Sprintf("%s/%s", fileID, filename)
+
+	// Create bucket handle and object
+	bucket := client.Bucket(bucketName)
+	obj := bucket.Object(objectPath)
+
+	// Upload the file
+	wc := obj.NewWriter(ctx)
+	if _, err = io.Copy(wc, file); err != nil {
+		return fmt.Errorf("io.Copy: %w", err)
+	}
+	if err := wc.Close(); err != nil {
+		return fmt.Errorf("Writer.Close: %w", err)
+	}
+
+	log.WithFields(log.Fields{
+		"path": objectPath,
+	}).Debug("Uploaded to GCS")
+
+	return nil
+}
+
 // LoadFromGCS loads data from GCS into BigQuery
 func LoadFromGCS(ctx context.Context, projectID, datasetID, tableID, gcsURI string) error {
 	client, err := bigquery.NewClient(ctx, projectID)

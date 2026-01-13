@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/ioutil"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,9 +31,12 @@ type Config struct {
 	gzip            bool
 	endTimestamp    bool
 	useLabels       bool
-	gcsBucket       string
-	bqProjectID     string
-	bqDatasetID     string
+	gcsBucket          string
+	bqProjectID        string
+	bqDatasetID        string
+	sourceDir          string
+	destinationDir     string
+	gcsDestinationDir  string
 }
 
 var (
@@ -53,9 +57,12 @@ var (
 		gzip:            false,
 		endTimestamp:    false,
 		useLabels:       false,
-		gcsBucket:       "",
-		bqProjectID:     "",
-		bqDatasetID:     "",
+		gcsBucket:         "",
+		bqProjectID:       "",
+		bqDatasetID:       "",
+		sourceDir:         "",
+		destinationDir:    "",
+		gcsDestinationDir: "",
 	}
 )
 
@@ -138,6 +145,12 @@ func main() {
 			Destination: &config.gcsBucket,
 		},
 		cli.StringFlag{
+			Name:        "gcs-dest-dir",
+			Value:       "",
+			Usage:       "GCS destination directory (file_id) for uploads",
+			Destination: &config.gcsDestinationDir,
+		},
+		cli.StringFlag{
 			Name:        "bq-project, q",
 			Value:       "",
 			Usage:       "BigQuery project ID",
@@ -195,6 +208,25 @@ func main() {
 				}
 
 				return err
+			},
+		},
+		{
+			Name:   "upload",
+			Usage:  "Upload existing CSV files to GCS",
+			Action: runUploadCommand,
+			Flags: []cli.Flag{
+				cli.StringFlag{
+					Name:        "source-dir, s",
+					Value:       "",
+					Usage:       "source directory containing CSV files",
+					Destination: &config.sourceDir,
+				},
+				cli.StringFlag{
+					Name:        "destination-dir, d",
+					Value:       "",
+					Usage:       "destination directory path in GCS bucket",
+					Destination: &config.destinationDir,
+				},
 			},
 		},
 	}
@@ -346,4 +378,85 @@ func downloader(symbolsQueue <-chan string, wg *sync.WaitGroup, config *Config, 
 func fileExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
+}
+
+func runUploadCommand(c *cli.Context) error {
+	if config.sourceDir == "" {
+		return showUsageWithError(c, "Missing --source-dir flag")
+	}
+
+	if config.destinationDir == "" {
+		return showUsageWithError(c, "Missing --destination-dir flag")
+	}
+
+	if config.gcsBucket == "" {
+		return showUsageWithError(c, "GCS bucket not specified. Use --gcs-bucket flag")
+	}
+
+	folderPath := config.sourceDir
+	fileID := config.destinationDir
+
+	// Check if folder exists
+	if !fileExists(folderPath) {
+		return fmt.Errorf("folder does not exist: %s", folderPath)
+	}
+
+	// Read all CSV files from the folder
+	files, err := ioutil.ReadDir(folderPath)
+	if err != nil {
+		return fmt.Errorf("failed to read folder: %w", err)
+	}
+
+	// Filter CSV files
+	var csvFiles []string
+	for _, file := range files {
+		if !file.IsDir() && strings.HasSuffix(strings.ToLower(file.Name()), ".csv") {
+			csvFiles = append(csvFiles, file.Name())
+		}
+	}
+
+	if len(csvFiles) == 0 {
+		return fmt.Errorf("no CSV files found in folder: %s", folderPath)
+	}
+
+	log.WithFields(log.Fields{"files": len(csvFiles)}).Info("Found CSV files to upload")
+
+	// Upload files
+	wg := sync.WaitGroup{}
+	fileQueue := make(chan string, len(csvFiles))
+
+	for _, filename := range csvFiles {
+		fileQueue <- filename
+	}
+	close(fileQueue)
+
+	// Use parallelism for uploads
+	for i := 0; i < config.parallelism; i++ {
+		go uploadWorker(fileQueue, &wg, folderPath, fileID, &config)
+		wg.Add(1)
+	}
+
+	wg.Wait()
+	log.Info("Upload completed")
+	return nil
+}
+
+func uploadWorker(fileQueue <-chan string, wg *sync.WaitGroup, folderPath, fileID string, config *Config) {
+	defer wg.Done()
+
+	for filename := range fileQueue {
+		csvPath := filepath.Join(folderPath, filename)
+
+		ctx := log.WithFields(log.Fields{
+			"file": filename,
+		})
+
+		ctx.Info("Uploading to GCS")
+
+		if err := UploadFileToGCS(csvPath, filename, fileID, config.gcsBucket); err != nil {
+			ctx.WithError(err).Error("Failed to upload")
+		} else {
+			ctx.Info("Successfully uploaded")
+		}
+	}
 }

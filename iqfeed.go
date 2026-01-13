@@ -228,11 +228,19 @@ func download(symbol string, createRequest requestFactory, rowMapper rowMapper, 
 		"duration": fmt.Sprintf("%dms", duration),
 		"rows":     rowCount}).Info("Completed")
 
-	// Upload to GCS and BigQuery if configured
+	// Upload to GCS if configured
 	if config.gcsBucket != "" {
-		dataType := GetDataType(config)
-		if err := ProcessAndUpload(path, symbol, dataType, config); err != nil {
-			ctx.WithError(err).Error("Failed to upload to GCS/BigQuery")
+		if config.gcsDestinationDir != "" {
+			// Use custom destination directory (simple upload)
+			if err := UploadFileToGCS(path, getFilename(symbol, config), config.gcsDestinationDir, config.gcsBucket); err != nil {
+				ctx.WithError(err).Error("Failed to upload to GCS")
+			}
+		} else {
+			// Use auto-generated path with date/dataType structure
+			dataType := GetDataType(config)
+			if err := ProcessAndUpload(path, symbol, dataType, config); err != nil {
+				ctx.WithError(err).Error("Failed to upload to GCS/BigQuery")
+			}
 		}
 	}
 }
