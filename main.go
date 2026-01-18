@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io/ioutil"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/apex/log"
 	clilog "github.com/apex/log/handlers/cli"
@@ -17,49 +19,51 @@ import (
 )
 
 type Config struct {
-	protocol        string
-	command         string
-	startDate       string
-	endDate         string
-	outDirectory    string
-	timeZone        string
-	intervalType    string
-	intervalLength  int
-	parallelism     int
-	tsv             bool
-	detailedLogging bool
-	gzip            bool
-	endTimestamp    bool
-	useLabels       bool
-	gcsBucket          string
-	bqProjectID        string
-	bqDatasetID        string
-	sourceDir          string
-	destinationDir     string
-	gcsDestinationDir  string
+	protocol          string
+	command           string
+	startDate         string
+	endDate           string
+	outDirectory      string
+	timeZone          string
+	intervalType      string
+	intervalLength    int
+	parallelism       int
+	tsv               bool
+	detailedLogging   bool
+	gzip              bool
+	endTimestamp      bool
+	useLabels         bool
+	gcsBucket         string
+	bqProjectID       string
+	bqDatasetID       string
+	bqLogTable        string
+	sourceDir         string
+	destinationDir    string
+	gcsDestinationDir string
 }
 
 var (
 	newProtocol = "6.0"
 
 	config = Config{
-		protocol:        "5.1",
-		command:         "",
-		startDate:       "",
-		endDate:         "",
-		outDirectory:    "data",
-		timeZone:        "ET",
-		intervalType:    "",
-		intervalLength:  0,
-		parallelism:     8,
-		tsv:             false,
-		detailedLogging: false,
-		gzip:            false,
-		endTimestamp:    false,
-		useLabels:       false,
+		protocol:          "5.1",
+		command:           "",
+		startDate:         "",
+		endDate:           "",
+		outDirectory:      "data",
+		timeZone:          "ET",
+		intervalType:      "",
+		intervalLength:    0,
+		parallelism:       8,
+		tsv:               false,
+		detailedLogging:   false,
+		gzip:              false,
+		endTimestamp:      false,
+		useLabels:         false,
 		gcsBucket:         "",
 		bqProjectID:       "",
 		bqDatasetID:       "",
+		bqLogTable:        "",
 		sourceDir:         "",
 		destinationDir:    "",
 		gcsDestinationDir: "",
@@ -161,6 +165,12 @@ func main() {
 			Value:       "",
 			Usage:       "BigQuery dataset ID",
 			Destination: &config.bqDatasetID,
+		},
+		cli.StringFlag{
+			Name:        "bq-log-table",
+			Value:       "",
+			Usage:       "BigQuery table for logging ingestion stats",
+			Destination: &config.bqLogTable,
 		},
 	}
 
@@ -446,6 +456,7 @@ func uploadWorker(fileQueue <-chan string, wg *sync.WaitGroup, folderPath, fileI
 
 	for filename := range fileQueue {
 		csvPath := filepath.Join(folderPath, filename)
+		symbol := GetSymbolFromFilename(filename)
 
 		ctx := log.WithFields(log.Fields{
 			"file": filename,
@@ -453,10 +464,53 @@ func uploadWorker(fileQueue <-chan string, wg *sync.WaitGroup, folderPath, fileI
 
 		ctx.Info("Uploading to GCS")
 
-		if err := UploadFileToGCS(csvPath, filename, fileID, config.gcsBucket); err != nil {
+		started := time.Now()
+		err := UploadFileToGCS(csvPath, filename, fileID, config.gcsBucket)
+		duration := time.Since(started).Milliseconds()
+
+		if err != nil {
 			ctx.WithError(err).Error("Failed to upload")
 		} else {
 			ctx.Info("Successfully uploaded")
+		}
+
+		// Log to BigQuery if configured
+		if config.bqProjectID != "" && config.bqLogTable != "" {
+			fileInfo, _ := os.Stat(csvPath)
+			fileSize := int64(0)
+			if fileInfo != nil {
+				fileSize = fileInfo.Size()
+			}
+
+			rowCount, _ := CountCSVRows(csvPath)
+
+			status := "success"
+			errorMsg := ""
+			if err != nil {
+				status = "failed"
+				errorMsg = err.Error()
+			}
+
+			gcsPath := fmt.Sprintf("gs://%s/%s/%s", config.gcsBucket, fileID, filename)
+
+			ingestionLog := &IngestionLog{
+				Timestamp:     time.Now().UTC(),
+				FileID:        fileID,
+				Symbol:        strings.ToUpper(symbol),
+				DataType:      "upload",
+				StartDate:     "",
+				EndDate:       "",
+				RowCount:      rowCount,
+				FileSizeBytes: fileSize,
+				Status:        status,
+				DurationMs:    duration,
+				ErrorMessage:  errorMsg,
+				GCSPath:       gcsPath,
+			}
+
+			if logErr := LogIngestionToBigQuery(context.Background(), config.bqProjectID, config.bqDatasetID, config.bqLogTable, ingestionLog); logErr != nil {
+				ctx.WithError(logErr).Warn("Failed to log ingestion to BigQuery")
+			}
 		}
 	}
 }

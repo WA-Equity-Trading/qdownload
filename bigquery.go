@@ -285,3 +285,60 @@ func GetSymbolFromFilename(filename string) string {
 	name = strings.TrimSuffix(name, filepath.Ext(name))
 	return name
 }
+
+// IngestionLog represents a log entry for file ingestion
+type IngestionLog struct {
+	Timestamp     time.Time `bigquery:"timestamp"`
+	FileID        string    `bigquery:"file_id"`
+	Symbol        string    `bigquery:"symbol"`
+	DataType      string    `bigquery:"data_type"`
+	StartDate     string    `bigquery:"start_date"`
+	EndDate       string    `bigquery:"end_date"`
+	RowCount      int64     `bigquery:"row_count"`
+	FileSizeBytes int64     `bigquery:"file_size_bytes"`
+	Status        string    `bigquery:"status"`
+	DurationMs    int64     `bigquery:"duration_ms"`
+	ErrorMessage  string    `bigquery:"error_message"`
+	GCSPath       string    `bigquery:"gcs_path"`
+}
+
+// LogIngestionToBigQuery logs ingestion statistics to BigQuery
+func LogIngestionToBigQuery(ctx context.Context, projectID, datasetID, tableID string, log *IngestionLog) error {
+	client, err := bigquery.NewClient(ctx, projectID)
+	if err != nil {
+		return fmt.Errorf("bigquery.NewClient: %w", err)
+	}
+	defer client.Close()
+
+	inserter := client.Dataset(datasetID).Table(tableID).Inserter()
+	if err := inserter.Put(ctx, log); err != nil {
+		return fmt.Errorf("inserter.Put: %w", err)
+	}
+
+	return nil
+}
+
+// CountCSVRows counts the number of data rows in a CSV file (excluding header)
+func CountCSVRows(filePath string) (int64, error) {
+	file, err := os.Open(filePath)
+	if err != nil {
+		return 0, err
+	}
+	defer file.Close()
+
+	reader := csv.NewReader(file)
+	count := int64(-1) // Start at -1 to exclude header
+
+	for {
+		_, err := reader.Read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return 0, err
+		}
+		count++
+	}
+
+	return count, nil
+}

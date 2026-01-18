@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"compress/gzip"
+	"context"
 	"encoding/csv"
 	"fmt"
 	"io"
@@ -229,18 +230,58 @@ func download(symbol string, createRequest requestFactory, rowMapper rowMapper, 
 		"rows":     rowCount}).Info("Completed")
 
 	// Upload to GCS if configured
+	uploadErr := error(nil)
+	gcsPath := ""
 	if config.gcsBucket != "" {
 		if config.gcsDestinationDir != "" {
 			// Use custom destination directory (simple upload)
-			if err := UploadFileToGCS(path, getFilename(symbol, config), config.gcsDestinationDir, config.gcsBucket); err != nil {
-				ctx.WithError(err).Error("Failed to upload to GCS")
+			gcsPath = fmt.Sprintf("gs://%s/%s/%s", config.gcsBucket, config.gcsDestinationDir, getFilename(symbol, config))
+			uploadErr = UploadFileToGCS(path, getFilename(symbol, config), config.gcsDestinationDir, config.gcsBucket)
+			if uploadErr != nil {
+				ctx.WithError(uploadErr).Error("Failed to upload to GCS")
 			}
 		} else {
 			// Use auto-generated path with date/dataType structure
 			dataType := GetDataType(config)
-			if err := ProcessAndUpload(path, symbol, dataType, config); err != nil {
-				ctx.WithError(err).Error("Failed to upload to GCS/BigQuery")
+			uploadErr = ProcessAndUpload(path, symbol, dataType, config)
+			if uploadErr != nil {
+				ctx.WithError(uploadErr).Error("Failed to upload to GCS/BigQuery")
 			}
+		}
+	}
+
+	// Log ingestion to BigQuery if configured
+	if config.bqProjectID != "" && config.bqLogTable != "" {
+		fileInfo, _ := os.Stat(path)
+		fileSize := int64(0)
+		if fileInfo != nil {
+			fileSize = fileInfo.Size()
+		}
+
+		status := "success"
+		errorMsg := ""
+		if uploadErr != nil {
+			status = "failed"
+			errorMsg = uploadErr.Error()
+		}
+
+		ingestionLog := &IngestionLog{
+			Timestamp:     time.Now().UTC(),
+			FileID:        config.gcsDestinationDir,
+			Symbol:        strings.ToUpper(symbol),
+			DataType:      GetDataType(config),
+			StartDate:     config.startDate,
+			EndDate:       config.endDate,
+			RowCount:      int64(rowCount),
+			FileSizeBytes: fileSize,
+			Status:        status,
+			DurationMs:    duration,
+			ErrorMessage:  errorMsg,
+			GCSPath:       gcsPath,
+		}
+
+		if err := LogIngestionToBigQuery(context.Background(), config.bqProjectID, config.bqDatasetID, config.bqLogTable, ingestionLog); err != nil {
+			ctx.WithError(err).Warn("Failed to log ingestion to BigQuery")
 		}
 	}
 }
